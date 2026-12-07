@@ -11,9 +11,11 @@ use tilepack::layout::Face;
 #[cfg(feature = "convert")]
 use crate::slab::RgbSlab;
 #[cfg(feature = "convert")]
-use coords::face_row_coords;
+use coords::{face_row_coords, plane_coords};
 #[cfg(feature = "convert")]
 use kernel::{face_row_coords_simd, sample_row};
+#[cfg(feature = "convert")]
+use tilepack::Projection;
 
 /// Bilinear sample of an equirectangular image. Longitude wraps at the seam;
 /// latitude clamps at the poles.
@@ -49,17 +51,19 @@ fn sample_bilinear(eq: &RgbSlab, sx: f32, sy: f32) -> [u8; 3] {
     out
 }
 
-/// Render one cube face at `face_size x face_size` by sampling the equirect.
-/// Rows are processed in parallel, each through the SIMD [`kernel`].
+/// Render one cube face at `face_size x face_size` by sampling the equirect,
+/// its pixels spread over the face by `projection`. Rows are processed in
+/// parallel, each through the SIMD [`kernel`].
 #[cfg(feature = "convert")]
-pub fn remap_face(eq: &RgbSlab, face: Face, face_size: u32) -> RgbSlab {
+pub fn remap_face(eq: &RgbSlab, face: Face, projection: Projection, face_size: u32) -> RgbSlab {
     let mut out = RgbSlab::new(face_size, face_size);
     let row_stride = face_size as usize * 3;
+    let planes = plane_coords(projection, face_size);
 
     out.data.par_chunks_mut(row_stride).enumerate().for_each(|(row, dst)| {
         let mut sx = vec![0f32; face_size as usize];
         let mut sy = vec![0f32; face_size as usize];
-        face_row_coords_simd(face, row as u32, face_size, eq.w, eq.h, &mut sx, &mut sy);
+        face_row_coords_simd(face, &planes, row as u32, eq.w, eq.h, &mut sx, &mut sy);
         sample_row(eq, &sx, &sy, dst);
     });
 
@@ -69,14 +73,15 @@ pub fn remap_face(eq: &RgbSlab, face: Face, face_size: u32) -> RgbSlab {
 /// [`remap_face`] through the scalar oracle: the reference the kernels are
 /// tested and benchmarked against.
 #[cfg(feature = "convert")]
-pub fn remap_face_scalar(eq: &RgbSlab, face: Face, face_size: u32) -> RgbSlab {
+pub fn remap_face_scalar(eq: &RgbSlab, face: Face, projection: Projection, face_size: u32) -> RgbSlab {
     let mut out = RgbSlab::new(face_size, face_size);
     let row_stride = face_size as usize * 3;
+    let planes = plane_coords(projection, face_size);
 
     out.data.par_chunks_mut(row_stride).enumerate().for_each(|(row, dst)| {
         let mut sx = vec![0f32; face_size as usize];
         let mut sy = vec![0f32; face_size as usize];
-        face_row_coords(face, row as u32, face_size, eq.w, eq.h, &mut sx, &mut sy);
+        face_row_coords(face, &planes, row as u32, eq.w, eq.h, &mut sx, &mut sy);
         for col in 0..face_size as usize {
             let rgb = sample_bilinear(eq, sx[col], sy[col]);
             dst[col * 3] = rgb[0];

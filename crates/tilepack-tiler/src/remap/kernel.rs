@@ -11,7 +11,7 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use fearless_simd::{Level, Simd, dispatch, prelude::*};
-use tilepack::cube::{col_to_a, face_dir, row_to_b};
+use tilepack::cube::face_dir;
 use tilepack::layout::Face;
 
 use super::coords::face_source_coord;
@@ -24,15 +24,16 @@ use crate::slab::RgbSlab;
 const TAN_PI_8: f32 = 0.414_213_57;
 const TAN_3PI_8: f32 = 2.414_213_7;
 
-/// Fill one destination row's source coordinates. The SIMD counterpart of
+/// Fill one destination row's source coordinates, `planes` being the face's
+/// [`plane_coords`](super::coords::plane_coords). The SIMD counterpart of
 /// [`face_row_coords`](super::coords::face_row_coords).
-pub fn face_row_coords_simd(face: Face, row: u32, face_size: u32, eq_w: u32, eq_h: u32, sx: &mut [f32], sy: &mut [f32]) {
-    row_coords_at(Level::new(), face, row, face_size, eq_w, eq_h, sx, sy);
+pub fn face_row_coords_simd(face: Face, planes: &[f64], row: u32, eq_w: u32, eq_h: u32, sx: &mut [f32], sy: &mut [f32]) {
+    row_coords_at(Level::new(), face, planes, row, eq_w, eq_h, sx, sy);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn row_coords_at(level: Level, face: Face, row: u32, face_size: u32, eq_w: u32, eq_h: u32, sx: &mut [f32], sy: &mut [f32]) {
-    dispatch!(level, simd => row_coords(simd, face, row, face_size, eq_w, eq_h, sx, sy));
+fn row_coords_at(level: Level, face: Face, planes: &[f64], row: u32, eq_w: u32, eq_h: u32, sx: &mut [f32], sy: &mut [f32]) {
+    dispatch!(level, simd => row_coords(simd, face, planes, row, eq_w, eq_h, sx, sy));
 }
 
 /// Sample one destination row of RGB at the given source coordinates.
@@ -48,28 +49,30 @@ fn sample_row_at(level: Level, eq: &RgbSlab, sx: &[f32], sy: &[f32], dst: &mut [
 
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn row_coords<S: Simd>(simd: S, face: Face, row: u32, face_size: u32, eq_w: u32, eq_h: u32, sx: &mut [f32], sy: &mut [f32]) {
+fn row_coords<S: Simd>(simd: S, face: Face, planes: &[f64], row: u32, eq_w: u32, eq_h: u32, sx: &mut [f32], sy: &mut [f32]) {
     let lanes = S::f32s::LEN;
-    let b = row_to_b(row, face_size);
+    let b = planes[row as usize];
 
-    // Within a row the direction is affine in `a`. Read it off `face_dir` so
-    // cube.rs stays the only encoding of the face convention.
+    // Within a row the direction is affine in `a`, whatever the projection
+    // (`a` is a plane coordinate). Read it off `face_dir` so cube.rs stays the
+    // only encoding of the face convention.
     let origin = face_dir(face, 0.0, b).map(|v| v as f32);
     let [dx, dy, dz] = {
         let (o, u) = (face_dir(face, 0.0, b), face_dir(face, 1.0, b));
         [u[0] - o[0], u[1] - o[1], u[2] - o[2]].map(|v| v as f32)
     };
-    // Measure `a` from the face center: a half-integer offset is exact, so `a`
-    // keeps its relative precision near zero, where the pole's longitude needs it.
-    let half = face_size as f32 / 2.0;
-    let a_step = (2.0 / face_size as f64) as f32;
 
     let to_sx = eq_w as f32 / TAU;
     let to_sy = eq_h as f32 / PI;
-    let mut centered = S::f32s::from_fn(simd, |i| i as f32 + 0.5 - half);
 
-    for (out_x, out_y) in sx.chunks_exact_mut(lanes).zip(sy.chunks_exact_mut(lanes)) {
-        let a = centered * a_step;
+    // `a` comes in as f64 and is rounded once, so it keeps its relative
+    // precision near the face center, where the pole's longitude needs it.
+    for ((a, out_x), out_y) in planes
+        .chunks_exact(lanes)
+        .zip(sx.chunks_exact_mut(lanes))
+        .zip(sy.chunks_exact_mut(lanes))
+    {
+        let a = S::f32s::from_fn(simd, |i| a[i] as f32);
         let x = a.mul_add(dx, origin[0]);
         let y = a.mul_add(dy, origin[1]);
         let z = a.mul_add(dz, origin[2]);
@@ -82,12 +85,11 @@ fn row_coords<S: Simd>(simd: S, face: Face, row: u32, face_size: u32, eq_w: u32,
 
         (lon * to_sx - 0.5).store_slice(out_x);
         (lat * to_sy - 0.5).store_slice(out_y);
-        centered += lanes as f32;
     }
 
     let done = sx.len() - sx.len() % lanes;
     for col in done..sx.len() {
-        let (x, y) = face_source_coord(face, col_to_a(col as u32, face_size), b, eq_w, eq_h);
+        let (x, y) = face_source_coord(face, planes[col], b, eq_w, eq_h);
         sx[col] = x;
         sy[col] = y;
     }
@@ -198,8 +200,9 @@ fn blend_channel<S: Simd>(corners: [S::i32s; 4], shift: u32, fx: S::f32s, fy: S:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remap::coords::face_row_coords;
+    use crate::remap::coords::{face_row_coords, plane_coords};
     use crate::remap::{remap_face, remap_face_scalar};
+    use tilepack::Projection;
 
     /// Every level this machine can run, best first.
     fn levels() -> Vec<Level> {
@@ -276,7 +279,11 @@ mod tests {
     #[test]
     fn coords_match_the_scalar_oracle() {
         for level in levels() {
-            for (eq_w, face_size) in [(64u32, 3u32), (64, 17), (1024, 256), (8192, 2048), (16384, 4097), (32768, 8192)] {
+            for (eq_w, face_size, projection) in [(64u32, 3u32), (64, 17), (1024, 256), (8192, 2048), (16384, 4097), (32768, 8192)]
+                .into_iter()
+                .flat_map(|(w, f)| [Projection::Gnomonic, Projection::EquiAngular].map(|p| (w, f, p)))
+            {
+                let planes = plane_coords(projection, face_size);
                 let eq_h = eq_w / 2;
                 let n = face_size as usize;
                 let step = (face_size / 64).max(1);
@@ -286,20 +293,26 @@ mod tests {
 
                 for face in Face::ALL {
                     for row in (0..face_size).step_by(step as usize).chain([face_size / 2, face_size - 1]) {
-                        row_coords_at(level, face, row, face_size, eq_w, eq_h, &mut sx, &mut sy);
-                        face_row_coords(face, row, face_size, eq_w, eq_h, &mut want_x, &mut want_y);
+                        row_coords_at(level, face, &planes, row, eq_w, eq_h, &mut sx, &mut sy);
+                        face_row_coords(face, &planes, row, eq_w, eq_h, &mut want_x, &mut want_y);
                         for col in 0..n {
-                            let [x, y, _] = face_dir(face, col_to_a(col as u32, face_size), row_to_b(row, face_size));
+                            let [x, y, _] = face_dir(face, planes[col], planes[row as usize]);
                             assert!(sx[col].is_finite() && sy[col].is_finite(), "{face:?} {row},{col}");
                             let dy = (sy[col] - want_y[col]).abs();
-                            assert!(dy < tolerance, "{level:?} {face:?} {eq_w}/{face_size} {row},{col}: sy err {dy}");
+                            assert!(
+                                dy < tolerance,
+                                "{level:?} {projection:?} {face:?} {eq_w}/{face_size} {row},{col}: sy err {dy}"
+                            );
                             // Longitude is undefined exactly on the pole axis.
                             if x == 0.0 && y == 0.0 {
                                 continue;
                             }
                             let wrapped = (sx[col] - want_x[col]).rem_euclid(eq_w as f32);
                             let dx = wrapped.min(eq_w as f32 - wrapped);
-                            assert!(dx < tolerance, "{level:?} {face:?} {eq_w}/{face_size} {row},{col}: sx err {dx}");
+                            assert!(
+                                dx < tolerance,
+                                "{level:?} {projection:?} {face:?} {eq_w}/{face_size} {row},{col}: sx err {dx}"
+                            );
                         }
                     }
                 }
@@ -357,9 +370,15 @@ mod tests {
     #[test]
     fn remapped_faces_match_the_scalar_path() {
         let eq = noise_equirect(512, 256);
-        for face_size in [64, 65, 128] {
+        for (face_size, projection) in [64, 65, 128]
+            .into_iter()
+            .flat_map(|f| [Projection::Gnomonic, Projection::EquiAngular].map(|p| (f, p)))
+        {
             for face in Face::ALL {
-                let (mut got, mut want) = (remap_face(&eq, face, face_size), remap_face_scalar(&eq, face, face_size));
+                let (mut got, mut want) = (
+                    remap_face(&eq, face, projection, face_size),
+                    remap_face_scalar(&eq, face, projection, face_size),
+                );
                 // An odd face has a pixel exactly on the pole axis, where longitude
                 // is undefined and either answer is right.
                 if face_size % 2 == 1 && matches!(face, Face::Up | Face::Down) {
@@ -368,7 +387,7 @@ mod tests {
                     want.set_pixel(c, c, [0; 3]);
                 }
                 let worst = got.data.iter().zip(&want.data).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-                assert!(worst <= 2, "{face:?} {face_size}: worst channel diff {worst}");
+                assert!(worst <= 2, "{projection:?} {face:?} {face_size}: worst channel diff {worst}");
             }
         }
     }

@@ -52,6 +52,14 @@ Dev tools are examples, not a CLI crate (deliberately — see git history):
   source of truth. SPEC.md's table was reconciled to it. The orientation e2e
   test (`tiler/tests/orientation.rs`) validates it end to end — if you touch
   cube math, that test must stay green.
+- **A cubemap's pixel spacing is the header's `projection`** (byte 10:
+  gnomonic, or equi-angular, `a = tan(π/4 · s)`). Every pixel→plane step goes
+  through `Projection::plane` / `col_to_a(projection, …)`; never compute
+  `2 (i + 0.5) / n − 1` and feed it to `face_dir` as if it were `a`. Each
+  `WriterParams` built from an existing header must carry its projection
+  (compose does), and `merge_groups` refuses to mix two. Gnomonic stays the
+  default in `PanoOptions` until the viewers read the field: one that predates
+  it draws equi-angular faces up to ~4° off inside each face.
 - **Level 0 = coarsest, `levels-1` = finest**, in both the format and the
   production reader. `Layout` dimensions are exact `ceil`-halving from the root; a
   reader never decodes a tile to learn its size.

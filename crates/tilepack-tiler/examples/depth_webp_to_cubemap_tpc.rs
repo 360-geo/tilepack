@@ -50,6 +50,7 @@ fn main() {
             max: (max_range_m * 1000.0).round().min(65535.0) as u16,
         },
         zstd_level: 9,
+        ..Default::default()
     };
 
     let tpc = convert_depth_cubemap(&eq, face_size, &opts).unwrap_or_else(|e| {

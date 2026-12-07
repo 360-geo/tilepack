@@ -168,6 +168,7 @@ fn assemble(kind: RepackKind, face_count: u8, pyramids: &HashMap<Face, Pyramid>)
             tile_size,
             root_w,
             root_h,
+            projection: tilepack::Projection::Gnomonic,
         },
         vec![group_template(levels, Codec::Webp)],
     )?;
@@ -211,6 +212,7 @@ fn assemble(kind: RepackKind, face_count: u8, pyramids: &HashMap<Face, Pyramid>)
             tile_size,
             root_w,
             root_h,
+            projection: tilepack::Projection::Gnomonic,
         },
         vec![group_template(levels, codec)],
     )?;

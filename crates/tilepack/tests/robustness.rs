@@ -14,6 +14,7 @@ fn valid_file() -> Vec<u8> {
         tile_size: 64,
         root_w: 128,
         root_h: 128,
+        projection: tilepack::Projection::Gnomonic,
     };
     let groups = vec![
         GroupDescriptor {

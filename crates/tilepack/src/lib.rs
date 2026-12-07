@@ -59,6 +59,7 @@ pub mod reader;
 pub mod split16;
 pub mod writer;
 
+pub use cube::Projection;
 pub use descriptor::{Codec, GroupDescriptor, GroupFlags, Radiometry, SampleType, Semantic};
 pub use error::{ParseError, WriteError};
 pub use header::{HEADER_LEN, Header, MAGIC, VERSION};

@@ -82,6 +82,7 @@ fn build(config: &Config) -> (Header, Vec<GroupDescriptor>, u8) {
         tile_size: config.tile_size,
         root_w: config.root_w,
         root_h: config.root_h,
+        projection: tilepack::Projection::Gnomonic,
     };
     (header, groups, levels)
 }
@@ -106,6 +107,7 @@ proptest! {
             tile_size: config.tile_size,
             root_w: config.root_w,
             root_h: config.root_h,
+            projection: tilepack::Projection::Gnomonic,
         };
         let mut writer = Writer::new(params, groups).unwrap();
 

@@ -24,6 +24,15 @@ pub fn merge_groups(primary: &[u8], sibling: &[u8]) -> Result<Vec<u8>, TilerErro
     if ha.face_count != hb.face_count {
         return Err(TilerError::Geometry("merge requires matching face count".into()));
     }
+    // Co-registered groups sample through the same face coordinates, so a
+    // sibling spread over its faces another way would land beside, not on,
+    // the primary's pixels.
+    if ha.projection != hb.projection {
+        return Err(TilerError::Geometry(format!(
+            "merge requires matching cube projection, got {:?} and {:?}",
+            ha.projection, hb.projection
+        )));
+    }
     // Tile size only shapes tiled groups' grids; a fully-untiled sibling
     // (the depth shape) needs no tile-grid agreement.
     let sibling_all_untiled = b.fm.layout.groups().iter().all(|g| g.flags.untiled());
@@ -65,6 +74,7 @@ pub fn merge_groups(primary: &[u8], sibling: &[u8]) -> Result<Vec<u8>, TilerErro
         tile_size: ha.tile_size,
         root_w: ha.root_w,
         root_h: ha.root_h,
+        projection: ha.projection,
     };
     let mut writer = Writer::new(params, groups)?;
 
@@ -118,6 +128,7 @@ pub fn remove_semantic_groups(existing: &[u8], semantic: Semantic) -> Result<Vec
         tile_size: h.tile_size,
         root_w: h.root_w,
         root_h: h.root_h,
+        projection: h.projection,
     };
     let mut writer = Writer::new(params, new_groups)?;
     let new_layout = writer.layout().clone();
@@ -181,6 +192,7 @@ pub fn strip_finest_levels(existing: &[u8], n: u8) -> Result<Vec<u8>, TilerError
         tile_size: h.tile_size,
         root_w: new_root_w,
         root_h: new_root_h,
+        projection: h.projection,
     };
     let mut writer = Writer::new(params, new_groups)?;
     let new_layout = writer.layout().clone();

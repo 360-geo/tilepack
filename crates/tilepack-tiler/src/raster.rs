@@ -5,10 +5,11 @@
 use rayon::prelude::*;
 use tilepack::descriptor::{Codec, GroupDescriptor, GroupFlags, Radiometry, SampleType, Semantic};
 use tilepack::layout::{Face, TileLoc};
-use tilepack::{Writer, WriterParams};
+use tilepack::{Projection, Writer, WriterParams};
 
 #[cfg(feature = "convert")]
 use crate::encode::{Gray8Encoding, encode_webp_gray8, encode_webp_lossless};
+use crate::remap::coords::plane_coords;
 use crate::remap::kernel::face_row_coords_simd;
 #[cfg(feature = "convert")]
 use crate::slab::RgbSlab;
@@ -59,6 +60,10 @@ pub struct DepthOptions {
     pub radiometry: Radiometrics,
     /// zstd level for the depthpack entropy stage.
     pub zstd_level: i32,
+    /// How a depth cube's pixels are spread over each face
+    /// ([`convert_depth_cubemap`] only). Must match the RGB cube the depth is
+    /// merged into: [`merge_groups`](crate::merge_groups) refuses a mismatch.
+    pub projection: Projection,
 }
 
 impl Default for DepthOptions {
@@ -73,6 +78,7 @@ impl Default for DepthOptions {
                 max: 65000,
             },
             zstd_level: 1,
+            projection: Projection::Gnomonic,
         }
     }
 }
@@ -176,6 +182,7 @@ pub fn convert_raster_split16(slab: &U16Slab, opts: &RasterOptions) -> Result<Ve
         tile_size,
         root_w: slab.w,
         root_h: slab.h,
+        projection: Projection::Gnomonic,
     };
     let mut writer = Writer::new(params, vec![group])?;
     let layout = writer.layout().clone();
@@ -233,6 +240,7 @@ pub fn convert_raster_gray8(slab: &U16Slab, opts: &RasterOptions) -> Result<Vec<
         tile_size,
         root_w: slab.w,
         root_h: slab.h,
+        projection: Projection::Gnomonic,
     };
     let mut writer = Writer::new(params, vec![group])?;
     let layout = writer.layout().clone();
@@ -289,6 +297,7 @@ pub fn convert_depth_equirect(slab: &U16Slab, opts: &DepthOptions) -> Result<Vec
         tile_size,
         root_w: slab.w,
         root_h: slab.h,
+        projection: Projection::Gnomonic,
     };
     let mut writer = Writer::new(params, vec![group])?;
 
@@ -316,12 +325,13 @@ fn nearest_u16(eq: &U16Slab, sx: f32, sy: f32) -> u16 {
 
 /// Remap an equirect depth raster to one cube face by nearest sampling, using
 /// the production cube convention.
-fn remap_depth_face(eq: &U16Slab, face: Face, face_size: u32) -> U16Slab {
+fn remap_depth_face(eq: &U16Slab, face: Face, projection: Projection, face_size: u32) -> U16Slab {
     let mut out = U16Slab::new(face_size, face_size);
+    let planes = plane_coords(projection, face_size);
     out.data.par_chunks_mut(face_size as usize).enumerate().for_each(|(row, dst)| {
         let mut sx = vec![0f32; face_size as usize];
         let mut sy = vec![0f32; face_size as usize];
-        face_row_coords_simd(face, row as u32, face_size, eq.w, eq.h, &mut sx, &mut sy);
+        face_row_coords_simd(face, &planes, row as u32, eq.w, eq.h, &mut sx, &mut sy);
         for (col, slot) in dst.iter_mut().enumerate() {
             *slot = nearest_u16(eq, sx[col], sy[col]);
         }
@@ -370,6 +380,7 @@ pub fn convert_depth_cubemap(eq: &U16Slab, face_size: u32, opts: &DepthOptions) 
         tile_size,
         root_w: face_size,
         root_h: face_size,
+        projection: opts.projection,
     };
     let mut writer = Writer::new(params, vec![group])?;
     let layout = writer.layout().clone();
@@ -384,7 +395,7 @@ pub fn convert_depth_cubemap(eq: &U16Slab, face_size: u32, opts: &DepthOptions) 
     let encoded: Result<Vec<(usize, Vec<u8>)>, TilerError> = Face::ALL
         .par_iter()
         .map(|&face| {
-            let f = remap_depth_face(eq, face, face_size);
+            let f = remap_depth_face(eq, face, opts.projection, face_size);
             let blob =
                 depthpack::encode(&f.data, face_size, face_size, &enc).map_err(|e| TilerError::Io(format!("depthpack encode: {e}")))?;
             let ordinal = layout.tile_ordinal(TileLoc::new(0, 0, face, 0, 0)).expect("face tile in layout");
@@ -416,6 +427,7 @@ pub fn convert_depth_planar(slab: &U16Slab, tile_size: u16, opts: &DepthOptions)
         tile_size,
         root_w: slab.w,
         root_h: slab.h,
+        projection: Projection::Gnomonic,
     };
     let mut writer = Writer::new(params, vec![group])?;
     let layout = writer.layout().clone();

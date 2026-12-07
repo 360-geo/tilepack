@@ -34,6 +34,7 @@ fn depth_equirect_roundtrips_through_depthpack() {
             max: 60000,
         },
         zstd_level: 3,
+        ..Default::default()
     };
     let tpc = convert_depth_equirect(&slab, &opts).unwrap();
 

@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 use tilepack::descriptor::{Codec, GroupDescriptor, GroupFlags, Radiometry, SampleType, Semantic};
 use tilepack::layout::{Face, TileLoc};
-use tilepack::{Writer, WriterParams};
+use tilepack::{Projection, Writer, WriterParams};
 
 use crate::decode::decode_rgb;
 use crate::encode::{crop_tile, encode_webp};
@@ -23,6 +23,12 @@ pub struct PanoOptions {
     /// Per-face edge length. Defaults to `equirect_width / 4` (the legacy DZP
     /// convention). Determines pyramid depth and output resolution.
     pub face_size: Option<u32>,
+    /// How each face's pixels are spread over the face. At the default face
+    /// size, [`Projection::EquiAngular`] keeps all of the equirect's detail
+    /// and [`Projection::Gnomonic`] keeps 79% of it at each face's centre.
+    /// Gnomonic stays the default until every reader knows the field: a
+    /// reader that predates it draws an equi-angular face slightly warped.
+    pub projection: Projection,
 }
 
 impl Default for PanoOptions {
@@ -33,6 +39,7 @@ impl Default for PanoOptions {
             quality: 79.7,
             method: 1,
             face_size: None,
+            projection: Projection::Gnomonic,
         }
     }
 }
@@ -61,6 +68,7 @@ pub fn convert_equirect(eq: &RgbSlab, opts: &PanoOptions) -> Result<Vec<u8>, Til
         tile_size,
         root_w: face_size,
         root_h: face_size,
+        projection: opts.projection,
     };
     let mut writer = Writer::new(params, vec![group])?;
     let layout = writer.layout().clone();
@@ -71,7 +79,7 @@ pub fn convert_equirect(eq: &RgbSlab, opts: &PanoOptions) -> Result<Vec<u8>, Til
     let mut face_pyramids: Vec<Vec<RgbSlab>> = Face::ALL
         .par_iter()
         .map(|&face| {
-            let finest = remap_face(eq, face, face_size);
+            let finest = remap_face(eq, face, opts.projection, face_size);
             build_pyramid(finest, &dims)
         })
         .collect::<Result<Vec<_>, _>>()?;

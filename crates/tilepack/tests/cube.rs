@@ -3,7 +3,8 @@
 //! convention; the end-to-end orientation check against a real render is a
 //! separate tiler-crate fixture (Phase 0).
 
-use tilepack::cube::{col_to_a, dir_to_face_ab, face_dir, row_to_b};
+use tilepack::Projection;
+use tilepack::cube::{col_to_a, dir_to_face_ab, dir_to_face_texture, face_dir, row_to_b};
 use tilepack::layout::Face;
 
 fn normalize(d: [f64; 3]) -> [f64; 3] {
@@ -60,7 +61,66 @@ fn front_left_edge_meets_left_right_edge() {
 fn pixel_to_face_coords_are_texel_centered() {
     // Center pixel of an even-sized face lands near (0,0) but offset by half a
     // texel; corners approach ±1.
-    assert!((col_to_a(0, 4) - (-0.75)).abs() < 1e-12);
-    assert!((col_to_a(3, 4) - 0.75).abs() < 1e-12);
-    assert!((row_to_b(0, 4) - (-0.75)).abs() < 1e-12);
+    let g = Projection::Gnomonic;
+    assert!((col_to_a(g, 0, 4) - (-0.75)).abs() < 1e-12);
+    assert!((col_to_a(g, 3, 4) - 0.75).abs() < 1e-12);
+    assert!((row_to_b(g, 0, 4) - (-0.75)).abs() < 1e-12);
+}
+
+#[test]
+fn projections_meet_at_the_face_edges() {
+    // Both projections put the face edges at plane coordinate ±1, so every
+    // edge test above holds for either, and neighbouring faces meet.
+    for p in [Projection::Gnomonic, Projection::EquiAngular] {
+        assert!((p.plane(1.0) - 1.0).abs() < 1e-15, "{p:?}");
+        assert!((p.plane(-1.0) + 1.0).abs() < 1e-15, "{p:?}");
+        assert_eq!(p.plane(0.0), 0.0, "{p:?}");
+    }
+}
+
+#[test]
+fn texture_inverts_plane() {
+    for p in [Projection::Gnomonic, Projection::EquiAngular, Projection::Unknown(9)] {
+        for i in 0..=40 {
+            let t = -1.0 + 0.05 * i as f64;
+            assert!((p.texture(p.plane(t)) - t).abs() < 1e-12, "{p:?} t={t}");
+        }
+    }
+}
+
+#[test]
+fn equi_angular_pixels_cover_equal_angles() {
+    // Along a face's centre line every pixel spans the same angle, (π/2) / n,
+    // which at n = equirect_width / 4 is exactly one equirect pixel. A
+    // gnomonic face's centre pixel spans twice the angle of its edge pixel.
+    let n = 2048u32;
+    let edges = |p: Projection| -> Vec<f64> { (0..=n).map(|i| p.plane(2.0 * i as f64 / n as f64 - 1.0).atan()).collect() };
+    let want = std::f64::consts::FRAC_PI_2 / n as f64;
+    for w in edges(Projection::EquiAngular).windows(2) {
+        assert!(((w[1] - w[0]) / want - 1.0).abs() < 1e-9);
+    }
+    let g = edges(Projection::Gnomonic);
+    let (centre, edge) = (g[(n / 2) as usize + 1] - g[(n / 2) as usize], g[1] - g[0]);
+    assert!((centre / edge - 2.0).abs() < 1e-3, "centre/edge = {}", centre / edge);
+}
+
+#[test]
+fn a_direction_lands_on_the_texel_it_came_from() {
+    for p in [Projection::Gnomonic, Projection::EquiAngular] {
+        for face in Face::ALL {
+            for (col, row) in [(0u32, 0u32), (17, 900), (511, 512), (1023, 1023)] {
+                let dir = face_dir(face, col_to_a(p, col, 1024), row_to_b(p, row, 1024));
+                let (f, s, t) = dir_to_face_texture(p, dir);
+                assert_eq!(f, face);
+                assert!(
+                    ((s + 1.0) / 2.0 * 1024.0 - 0.5 - col as f64).abs() < 1e-9,
+                    "{p:?} {face:?} col {col}"
+                );
+                assert!(
+                    ((t + 1.0) / 2.0 * 1024.0 - 0.5 - row as f64).abs() < 1e-9,
+                    "{p:?} {face:?} row {row}"
+                );
+            }
+        }
+    }
 }

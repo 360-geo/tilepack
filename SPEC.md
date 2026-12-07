@@ -64,13 +64,17 @@ of the descriptor table and index.
 | 6      | 1    | levels — pyramid level count, level 0 is coarsest |
 | 7      | 1    | group_count, at least 1 |
 | 8      | 2    | tile_size in pixels, e.g. 512 (u16) |
-| 10     | 2    | reserved |
+| 10     | 1    | projection — how cube face pixels are spread: 0 gnomonic, 1 equi-angular |
+| 11     | 1    | reserved |
 | 12     | 4    | root_w — finest-level width in pixels (u32) |
 | 16     | 4    | root_h — finest-level height in pixels (u32) |
 | 20     | 4    | reserved |
 
 Cubemap files (`face_count = 6`) require `root_w == root_h`; the root
-dimensions describe each face.
+dimensions describe each face. `projection` is defined under
+[Cubemap convention](#cubemap-convention); planar files MUST write 0.
+Byte 10 was reserved before the field existed, so every earlier file
+reads as gnomonic.
 
 ## Group descriptor
 
@@ -218,14 +222,32 @@ band's coarsest levels.
 Directions are expressed in the panorama's local frame: right-handed,
 Z up. How that frame is oriented in the world (heading, pose) is
 asset-level metadata outside the container. Pixel `(col, row)` of a
-face, with row 0 at the top of the image, maps to face coordinates
+face, with row 0 at the top of the image, has texture coordinates
 
 ```text
-a = 2 (col + 0.5) / w − 1
-b = 2 (row + 0.5) / h − 1
+s = 2 (col + 0.5) / w − 1
+t = 2 (row + 0.5) / h − 1
 ```
 
-and the view direction per face is
+which the header's `projection` turns into plane coordinates
+`a = P(s)`, `b = P(t)`, where the view ray crosses the face of the cube
+of half-width 1:
+
+| projection | P(s) | inverse |
+|------------|------|---------|
+| 0 gnomonic | `s` | `a` |
+| 1 equi-angular | `tan(π/4 · s)` | `atan(a) / (π/4)` |
+
+A gnomonic face spreads its pixels in equal steps on the plane, so a
+pixel at the face's centre spans twice the angle of one at its edge.
+An equi-angular face (the EAC of Google's VR video) spreads them in
+equal steps of angle: every pixel spans `(π/2) / w`. Converting an
+equirectangular panorama of width `W`, an equi-angular face of `W / 4`
+keeps the source's detail everywhere; a gnomonic face needs `W / π` to
+keep it at its centre, 62% more pixels, and at `W / 4` keeps 79% there.
+Both map `±1` to `±1`, so faces meet at the same edges either way.
+
+The view direction per face, in plane coordinates, is
 
 | face  | direction (dx, dy, dz) |
 |-------|------------------------|
@@ -245,6 +267,15 @@ face's left edge (`a = −1`), the front face's top edge continues onto
 the up face, and so on around the cube. Writers producing faces from
 equirectangular sources MUST reproduce this convention exactly — a sign
 error renders panoramas mirrored.
+
+The projection is a property of the file: every group of a cubemap,
+depth included, is spread over its faces the same way, which is what
+keeps them co-registered. A reader that does not know a `projection`
+value SHOULD draw the faces as gnomonic, which is what a reader
+written before the field does: the faces still meet at their edges,
+and inside a face an equi-angular pixel lands up to about 4° from
+where it belongs. A reader that places pixels precisely (depth,
+measurement) SHOULD refuse instead.
 
 ## Codecs
 
@@ -361,5 +392,8 @@ Readers MUST reject unknown versions and `face_count` values other than
 1 and 6. A group with an unknown codec or semantic value is skipped, not
 fatal — the index geometry is still computable from its descriptor, so
 the remaining groups stay readable and new band types can be added
-without breaking old readers. Reserved bytes and unknown flag bits
-MUST be ignored and are available for backward-compatible extension.
+without breaking old readers. The projection registry is additive in
+the same way: a new projection is a new value, and readers that do not
+know it fall back as [Cubemap convention](#cubemap-convention)
+describes. Reserved bytes and unknown flag bits MUST be ignored and are
+available for backward-compatible extension.

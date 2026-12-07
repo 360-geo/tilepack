@@ -1,6 +1,6 @@
 //! Time the converter stages on this machine, in one process.
 //!
-//! `tiler_bench remap [photo.jpg|eq_w] [face_size]`: scalar oracle against SIMD
+//! `tiler_bench remap [photo.jpg|eq_w] [face_size] [gnomonic|eac]`: scalar oracle against SIMD
 //! kernels, on a photo's central 2:1 band or a synthetic panorama.
 //!
 //! `tiler_bench planar <photo.jpg|megapixels> [batch]`: the oblique path, stage
@@ -14,18 +14,20 @@ use std::time::{Duration, Instant};
 
 use fearless_simd::{Level, Simd, dispatch, prelude::*};
 use rayon::prelude::*;
+use tilepack::Projection;
 use tilepack::layout::Face;
 use tilepack_tiler::decode::decode_rgb;
 use tilepack_tiler::encode::{crop_tile, encode_webp};
 use tilepack_tiler::pyramid::build_pyramid;
-use tilepack_tiler::remap::coords::face_row_coords;
+use tilepack_tiler::remap::coords::{face_row_coords, plane_coords};
 use tilepack_tiler::remap::kernel::face_row_coords_simd;
 use tilepack_tiler::remap::{remap_face, remap_face_scalar};
 use tilepack_tiler::{PlanarOptions, RgbSlab, convert_planar, convert_planar_bytes, levels_for};
 
 const RUNS: usize = 3;
 
-type CoordsFn = fn(Face, u32, u32, u32, u32, &mut [f32], &mut [f32]);
+type CoordsFn = fn(Face, &[f64], u32, u32, u32, &mut [f32], &mut [f32]);
+type RemapFn = fn(&RgbSlab, Face, Projection, u32) -> RgbSlab;
 
 /// Deterministic gradient plus noise, so sampling is not trivially predictable.
 fn synthetic_equirect(w: u32, h: u32) -> RgbSlab {
@@ -121,20 +123,21 @@ fn row(name: &str, scalar: Duration, simd: Duration, pixels: u64) {
 }
 
 /// Every remap of all six faces, in whichever rayon pool is current.
-fn time_remap(eq: &RgbSlab, face_size: u32, remap: fn(&RgbSlab, Face, u32) -> RgbSlab) -> Duration {
+fn time_remap(eq: &RgbSlab, face_size: u32, projection: Projection, remap: RemapFn) -> Duration {
     best_of(RUNS, || {
         for face in Face::ALL {
-            black_box(remap(eq, face, face_size));
+            black_box(remap(eq, face, projection, face_size));
         }
     })
 }
 
-fn time_coords(eq: &RgbSlab, face_size: u32, coords: CoordsFn) -> Duration {
+fn time_coords(eq: &RgbSlab, face_size: u32, projection: Projection, coords: CoordsFn) -> Duration {
     let (mut sx, mut sy) = (vec![0f32; face_size as usize], vec![0f32; face_size as usize]);
+    let planes = plane_coords(projection, face_size);
     best_of(RUNS, || {
         for face in Face::ALL {
             for row in 0..face_size {
-                coords(face, row, face_size, eq.w, eq.h, &mut sx, &mut sy);
+                coords(face, &planes, row, eq.w, eq.h, &mut sx, &mut sy);
                 black_box((&sx, &sy));
             }
         }
@@ -161,9 +164,14 @@ fn remap(args: &[String]) {
     };
     let (eq_w, eq_h) = (eq.w, eq.h);
     let face_size = args.get(1).map_or(eq_w / 4, |s| s.parse().expect("numeric face size"));
+    let projection = match args.get(2).map(String::as_str) {
+        None | Some("gnomonic") => Projection::Gnomonic,
+        Some("eac") => Projection::EquiAngular,
+        Some(other) => panic!("projection is gnomonic or eac, got {other}"),
+    };
     let pixels = 6 * face_size as u64 * face_size as u64;
 
-    println!("equirect {eq_w}x{eq_h}, face {face_size}, {}", machine());
+    println!("equirect {eq_w}x{eq_h}, face {face_size} {projection:?}, {}", machine());
 
     println!(
         "{:<20} {:>10} {:>8} {:>10} {:>8} {:>8}",
@@ -171,21 +179,21 @@ fn remap(args: &[String]) {
     );
     row(
         "coords, 1 thread",
-        time_coords(&eq, face_size, face_row_coords),
-        time_coords(&eq, face_size, face_row_coords_simd),
+        time_coords(&eq, face_size, projection, face_row_coords),
+        time_coords(&eq, face_size, projection, face_row_coords_simd),
         pixels,
     );
     let (scalar, simd) = one_thread().install(|| {
         (
-            time_remap(&eq, face_size, remap_face_scalar),
-            time_remap(&eq, face_size, remap_face),
+            time_remap(&eq, face_size, projection, remap_face_scalar),
+            time_remap(&eq, face_size, projection, remap_face),
         )
     });
     row("remap, 1 thread", scalar, simd, pixels);
     row(
         "remap, all threads",
-        time_remap(&eq, face_size, remap_face_scalar),
-        time_remap(&eq, face_size, remap_face),
+        time_remap(&eq, face_size, projection, remap_face_scalar),
+        time_remap(&eq, face_size, projection, remap_face),
         pixels,
     );
 }
@@ -401,7 +409,7 @@ fn main() {
         Some("remap") => remap(&args[1..]),
         Some("planar") => planar(&args[1..]),
         _ => {
-            eprintln!("usage: tiler_bench remap [photo.jpg|eq_w] [face_size]");
+            eprintln!("usage: tiler_bench remap [photo.jpg|eq_w] [face_size] [gnomonic|eac]");
             eprintln!("       tiler_bench planar <photo.jpg|megapixels> [batch]");
             std::process::exit(2);
         }
