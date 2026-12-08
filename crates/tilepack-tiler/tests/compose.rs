@@ -3,7 +3,7 @@
 //! without re-encoding.
 
 use tilepack::layout::{Face, TileLoc};
-use tilepack::{Semantic, TilepackView};
+use tilepack::{Projection, Semantic, TilepackView};
 use tilepack_tiler::RgbSlab;
 use tilepack_tiler::{
     DepthOptions, PanoOptions, PlanarOptions, Radiometrics, RasterOptions, U16Slab, convert_depth_cubemap, convert_equirect,
@@ -270,4 +270,49 @@ fn strip_finest_level_keeps_coarse_tiles_verbatim() {
             }
         }
     }
+}
+
+/// An equi-angular RGB cube takes only an equi-angular depth cube, and every
+/// edit keeps the projection: a file rewritten as gnomonic would draw warped.
+#[test]
+fn composition_keeps_the_cube_projection() {
+    let mut eq = RgbSlab::new(1024, 512);
+    for y in 0..512 {
+        for x in 0..1024 {
+            eq.set_pixel(x, y, [(x % 251) as u8, (y % 241) as u8, ((x + y) % 239) as u8]);
+        }
+    }
+    let rgb_tpc = convert_equirect(
+        &eq,
+        &PanoOptions {
+            tile_size: 128,
+            face_size: Some(256),
+            projection: Projection::EquiAngular,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(TilepackView::new(&rgb_tpc).unwrap().fm.header.projection, Projection::EquiAngular);
+
+    let mut deq = U16Slab::new(1024, 512);
+    for (i, v) in deq.data.iter_mut().enumerate() {
+        *v = ((i * 13) % 60000) as u16 + 1;
+    }
+    let gnomonic_depth = convert_depth_cubemap(&deq, 128, &DepthOptions::default()).unwrap();
+    let err = merge_groups(&rgb_tpc, &gnomonic_depth).unwrap_err();
+    assert!(err.to_string().contains("projection"), "{err}");
+
+    let eac = DepthOptions {
+        projection: Projection::EquiAngular,
+        ..Default::default()
+    };
+    let depth = convert_depth_cubemap(&deq, 128, &eac).unwrap();
+    let merged = merge_groups(&rgb_tpc, &depth).unwrap();
+    let projection_of = |bytes: &[u8]| TilepackView::new(bytes).unwrap().fm.header.projection;
+    assert_eq!(projection_of(&merged), Projection::EquiAngular);
+    assert_eq!(projection_of(&strip_finest_levels(&merged, 1).unwrap()), Projection::EquiAngular);
+    assert_eq!(
+        projection_of(&remove_semantic_groups(&merged, Semantic::Depth).unwrap()),
+        Projection::EquiAngular
+    );
 }

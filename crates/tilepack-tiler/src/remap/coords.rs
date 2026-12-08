@@ -8,11 +8,20 @@
 
 use std::f64::consts::{PI, TAU};
 
-use tilepack::cube::{col_to_a, face_dir, row_to_b};
+use tilepack::Projection;
+use tilepack::cube::{col_to_a, face_dir};
 use tilepack::layout::Face;
 
-/// Equirect source pixel coordinate `(sx, sy)` for one face pixel. `sx` may be
-/// outside `[0, eq_w)` and wraps; `sy` is clamped by the sampler.
+/// Plane coordinate of every pixel index `0..n` across a face, columns and
+/// rows alike (faces are square). Computed once per face: the projection's
+/// `tan` is then off the per-pixel path.
+pub fn plane_coords(projection: Projection, n: u32) -> Vec<f64> {
+    (0..n).map(|i| col_to_a(projection, i, n)).collect()
+}
+
+/// Equirect source pixel coordinate `(sx, sy)` for one face pixel at plane
+/// coordinates `(a, b)`. `sx` may be outside `[0, eq_w)` and wraps; `sy` is
+/// clamped by the sampler.
 #[inline]
 pub fn face_source_coord(face: Face, a: f64, b: f64, eq_w: u32, eq_h: u32) -> (f32, f32) {
     let [x, y, z] = face_dir(face, a, b);
@@ -24,12 +33,11 @@ pub fn face_source_coord(face: Face, a: f64, b: f64, eq_w: u32, eq_h: u32) -> (f
     (sx as f32, sy as f32)
 }
 
-/// Fill one destination row's source coordinates. Scalar reference, and the
-/// SIMD parity oracle.
-pub fn face_row_coords(face: Face, row: u32, face_size: u32, eq_w: u32, eq_h: u32, sx: &mut [f32], sy: &mut [f32]) {
-    let b = row_to_b(row, face_size);
-    for col in 0..face_size as usize {
-        let a = col_to_a(col as u32, face_size);
+/// Fill one destination row's source coordinates, `planes` being the face's
+/// [`plane_coords`]. Scalar reference, and the SIMD parity oracle.
+pub fn face_row_coords(face: Face, planes: &[f64], row: u32, eq_w: u32, eq_h: u32, sx: &mut [f32], sy: &mut [f32]) {
+    let b = planes[row as usize];
+    for (col, &a) in planes.iter().enumerate() {
         let (x, y) = face_source_coord(face, a, b, eq_w, eq_h);
         sx[col] = x;
         sy[col] = y;

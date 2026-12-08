@@ -2,6 +2,7 @@
 
 use std::io::Write;
 
+use crate::cube::Projection;
 use crate::descriptor::GroupDescriptor;
 use crate::error::WriteError;
 use crate::header::{Header, VERSION};
@@ -16,6 +17,9 @@ pub struct WriterParams {
     pub tile_size: u16,
     pub root_w: u32,
     pub root_h: u32,
+    /// How a cubemap face's pixels are spread over the face. Planar files
+    /// take [`Projection::Gnomonic`]; anything else is refused.
+    pub projection: Projection,
 }
 
 /// Collects encoded tile blobs and serializes a complete tilepack.
@@ -42,6 +46,7 @@ impl Writer {
             tile_size: params.tile_size,
             root_w: params.root_w,
             root_h: params.root_h,
+            projection: params.projection,
         };
         // Validate header and each descriptor by serializing them once.
         header.to_bytes()?;

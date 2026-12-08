@@ -28,7 +28,11 @@ fn main() {
     let h = &fm.header;
 
     println!("file:        {path} ({} bytes)", bytes.len());
-    println!("kind:        {}", if h.face_count == 6 { "cubemap" } else { "planar" });
+    if h.face_count == 6 {
+        println!("kind:        cubemap, {:?}", h.projection);
+    } else {
+        println!("kind:        planar");
+    }
     println!(
         "root:        {}x{}  tile_size {}  levels {}",
         h.root_w, h.root_h, h.tile_size, h.levels

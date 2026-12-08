@@ -15,6 +15,7 @@ fn header(face_count: u8, levels: u8, tile_size: u16, root_w: u32, root_h: u32, 
         tile_size,
         root_w,
         root_h,
+        projection: tilepack::Projection::Gnomonic,
     }
 }
 

@@ -61,6 +61,7 @@ fn convert_owned(img: RgbSlab, opts: &PlanarOptions) -> Result<Vec<u8>, TilerErr
         tile_size,
         root_w: img.w,
         root_h: img.h,
+        projection: tilepack::Projection::Gnomonic,
     };
     let mut writer = Writer::new(params, vec![group])?;
     let layout = writer.layout().clone();

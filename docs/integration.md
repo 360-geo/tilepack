@@ -42,6 +42,15 @@ let tpc = spawn_blocking(move || {
 }).await??;
 ```
 
+`PanoOptions::projection` picks how the faces are sampled. The default,
+gnomonic, is what every viewer reads; `Projection::EquiAngular` keeps all of
+the equirect's detail at the same face size (SPEC.md, "Cubemap convention").
+On a NavVis 8192 px panorama, rendered at 2x zoom against the JPEG, it scored
+35.9 dB PSNR at a face's centre where gnomonic scored 34.5, the same 38.1 dB
+at a face's edge, for a 3.5% larger file. Switch a producer to it only once
+the viewers read the field: a viewer that predates it draws equi-angular
+faces slightly warped.
+
 The converter is stateless (no shared face-size cache like the legacy
 converter's), so one global `rayon` pool sized to
 the pod's CPUs is all the setup it needs. Output content type is up to the
@@ -61,9 +70,11 @@ The depth producer currently writes a bespoke `mm`-in-WebP file plus a
 // pyramid level nearest the depth source's native resolution, remap to a
 // cubemap at exactly that size, then merge. merge_groups re-anchors the depth
 // group onto that level (`level_skip`), pixel-exact co-registered with the
-// RGB mip of the same file level.
+// RGB mip of the same file level. The depth cube takes the RGB cube's
+// projection: merge_groups refuses a mismatch.
 let face = tilepack_tiler::nearest_level_face_size(rgb_face, rgb_levels, depth_native / 4);
-let depth_tpc = tilepack_tiler::convert_depth_cubemap(&u16_slab, face, &DepthOptions::default())?;
+let opts = DepthOptions { projection: rgb_header.projection, ..Default::default() };
+let depth_tpc = tilepack_tiler::convert_depth_cubemap(&u16_slab, face, &opts)?;
 let one_file = tilepack_tiler::merge_groups(&rgb_tpc, &depth_tpc)?;
 
 // standalone equirect sibling: one untiled blob, fetched whole for reprojection
@@ -144,6 +155,15 @@ The reader is the wasm-safe `tilepack` core. The app does its own HTTP:
 This deletes the whole class of decoded-size inference the DZP/SZI reader
 carried (`FaceLevelLayout`, stride inference, `min_display_level`, path
 parsing, the LFH probe): every tile dimension is exact from the header.
+
+A cubemap's `header.projection` says where each texel sits on its face.
+Placing tiles, picking them for a view and sampling them all go through
+`tilepack::cube`: `Projection::plane` turns a texture coordinate into a plane
+coordinate for `face_dir`, and `dir_to_face_texture` takes a direction to its
+face and texture coordinate. For an equi-angular file, a renderer that draws
+each tile as a flat quad on the cube face places the quad at the plane
+coordinates of its edges and samples it with `atan(a) / (π/4)` per fragment;
+a quad interpolated linearly in texture space draws the face warped.
 
 For depth, `depthpack::decode_scaled_into` writes physical `f32` (NaN nodata)
 straight into the GPU upload buffer — no CPU mm-to-metre expansion pass.

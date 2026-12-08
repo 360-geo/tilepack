@@ -1,5 +1,6 @@
 //! The 24-byte fixed header at offset 0.
 
+use crate::cube::Projection;
 use crate::error::{ParseError, WriteError};
 
 /// Magic bytes at offset 0.
@@ -24,6 +25,9 @@ pub struct Header {
     pub root_w: u32,
     /// Finest-level height in pixels. For cubemaps this is the per-face height.
     pub root_h: u32,
+    /// How a cubemap face's pixels are spread over the face (byte 10).
+    /// Always [`Projection::Gnomonic`] for planar files.
+    pub projection: Projection,
 }
 
 impl Header {
@@ -54,7 +58,8 @@ impl Header {
         let levels = buf[6];
         let group_count = buf[7];
         let tile_size = u16::from_le_bytes([buf[8], buf[9]]);
-        // buf[10..12] reserved
+        let projection = Projection::from_u8(buf[10]);
+        // buf[11] reserved
         let root_w = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
         let root_h = u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]);
         // buf[20..24] reserved
@@ -67,6 +72,7 @@ impl Header {
             tile_size,
             root_w,
             root_h,
+            projection,
         };
         header.validate()?;
         Ok(header)
@@ -105,6 +111,9 @@ impl Header {
         if self.face_count == 6 && self.root_w != self.root_h {
             return Err(WriteError::InvalidParams("cubemap requires root_w == root_h"));
         }
+        if self.face_count == 1 && self.projection != Projection::Gnomonic {
+            return Err(WriteError::InvalidParams("a planar file has no cube projection"));
+        }
         let mut b = [0u8; HEADER_LEN];
         b[0..4].copy_from_slice(&MAGIC);
         b[4] = self.version;
@@ -112,6 +121,7 @@ impl Header {
         b[6] = self.levels;
         b[7] = self.group_count;
         b[8..10].copy_from_slice(&self.tile_size.to_le_bytes());
+        b[10] = self.projection.as_u8();
         b[12..16].copy_from_slice(&self.root_w.to_le_bytes());
         b[16..20].copy_from_slice(&self.root_h.to_le_bytes());
         Ok(b)
@@ -132,9 +142,59 @@ mod tests {
             tile_size: 512,
             root_w: 4096,
             root_h: 4096,
+            projection: Projection::Gnomonic,
         };
         let bytes = h.to_bytes().unwrap();
         assert_eq!(Header::parse(&bytes).unwrap(), h);
+    }
+
+    #[test]
+    fn projection_round_trips_in_byte_10() {
+        for projection in [Projection::Gnomonic, Projection::EquiAngular, Projection::Unknown(7)] {
+            let h = Header {
+                version: VERSION,
+                face_count: 6,
+                levels: 3,
+                group_count: 1,
+                tile_size: 512,
+                root_w: 2048,
+                root_h: 2048,
+                projection,
+            };
+            let bytes = h.to_bytes().unwrap();
+            assert_eq!(bytes[10], projection.as_u8());
+            assert_eq!(bytes[11], 0);
+            assert_eq!(Header::parse(&bytes).unwrap(), h);
+        }
+    }
+
+    #[test]
+    fn a_header_from_before_the_field_is_gnomonic() {
+        let mut bytes = [0u8; HEADER_LEN];
+        bytes[0..4].copy_from_slice(&MAGIC);
+        bytes[4] = VERSION;
+        bytes[5] = 6;
+        bytes[6] = 1;
+        bytes[7] = 1;
+        bytes[8..10].copy_from_slice(&512u16.to_le_bytes());
+        bytes[12..16].copy_from_slice(&512u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&512u32.to_le_bytes());
+        assert_eq!(Header::parse(&bytes).unwrap().projection, Projection::Gnomonic);
+    }
+
+    #[test]
+    fn a_planar_file_has_no_cube_projection() {
+        let h = Header {
+            version: VERSION,
+            face_count: 1,
+            levels: 1,
+            group_count: 1,
+            tile_size: 512,
+            root_w: 512,
+            root_h: 512,
+            projection: Projection::EquiAngular,
+        };
+        assert!(h.to_bytes().is_err());
     }
 
     #[test]
@@ -147,6 +207,7 @@ mod tests {
             tile_size: 512,
             root_w: 4096,
             root_h: 2048,
+            projection: Projection::Gnomonic,
         };
         assert!(h.to_bytes().is_err());
     }
